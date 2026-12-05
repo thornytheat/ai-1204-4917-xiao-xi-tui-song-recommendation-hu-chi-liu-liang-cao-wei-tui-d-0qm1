@@ -1,0 +1,49 @@
+{
+  "domain_id": "push_global_mutex_v1",
+  "description": "迟到熔断告警补录样例批次。alert_id 为幂等键；plan_version 是告警生成时所依据的现行排槽版本，补录入口据此与库内 current plan_version 裁定立即止损或转人工复核。第三条为第一条的同告警重试，应原样回放且不再回收槽位、不再新增处置记录。",
+  "alerts": [
+    {
+      "alert_id": "LATE-ALT-20261205-0001",
+      "experiment_id": "exp_silent_winback_aggressive",
+      "plan_version": 1,
+      "alert_ts": 1733300123.5,
+      "severity": "HIGH",
+      "reason_code": "UNSUB_HARD_CAP_BREACH",
+      "trigger_metric": "unsub_rate",
+      "z_score": 4.87,
+      "p_value": 0.00000056,
+      "source": "tripwire_late_backfill",
+      "treatment_deliveries": 412,
+      "baseline_deliveries": 405,
+      "recommended_action": "FREEZE_AND_RECLAIM_SLOTS"
+    },
+    {
+      "alert_id": "LATE-ALT-20261205-0002",
+      "experiment_id": "exp_price_drop_alert_v2",
+      "plan_version": 1,
+      "alert_ts": 1733300456.2,
+      "severity": "HIGH",
+      "reason_code": "COMPLAINT_RATE_STAT_LIFT",
+      "trigger_metric": "complaint_rate",
+      "z_score": 3.91,
+      "p_value": 0.000046,
+      "source": "alert_gateway_webhook",
+      "treatment_deliveries": 388,
+      "baseline_deliveries": 405
+    },
+    {
+      "alert_id": "LATE-ALT-20261205-0001",
+      "experiment_id": "exp_silent_winback_aggressive",
+      "plan_version": 1,
+      "alert_ts": 1733300123.5,
+      "severity": "HIGH",
+      "reason_code": "UNSUB_HARD_CAP_BREACH",
+      "trigger_metric": "unsub_rate",
+      "z_score": 4.87,
+      "p_value": 0.00000056,
+      "source": "tripwire_late_backfill",
+      "treatment_deliveries": 412,
+      "baseline_deliveries": 405
+    }
+  ]
+}

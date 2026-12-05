@@ -15,6 +15,7 @@
 | 护栏熔断检验 (`tripwire_evaluator`) | 相对留出基线执行双比例单侧上尾 Z 检验与最小样本门控裁决 | `src/push_ab_governor/tripwire_evaluator/contracts.py` `src/push_ab_governor/tripwire_evaluator/guardrail_test.py` `src/push_ab_governor/tripwire_evaluator/service.py` | `tests/test_tripwire_evaluator.py` |
 | 流量熔断开关 (`traffic_freeze_switch`) | 按有限状态机冻结越界实验、回收流量槽位回退基线并签发止损工单 | `src/push_ab_governor/traffic_freeze_switch/contracts.py` `src/push_ab_governor/traffic_freeze_switch/breaker_fsm.py` `src/push_ab_governor/traffic_freeze_switch/service.py` | `tests/test_traffic_freeze_switch.py` |
 | 实验治理对账台账 (`push_exp_journal`) | 跨模块核验 10,000 槽位守恒、零重叠与缓存对齐并原子导出 JSON | `src/push_ab_governor/push_exp_journal/contracts.py` `src/push_ab_governor/push_exp_journal/reconciler.py` `src/push_ab_governor/push_exp_journal/service.py` | `tests/test_push_exp_journal.py` |
+| 迟到告警补录裁定 (`late_alert_intake`) | 接收迟到熔断告警，按告警版本与现行排槽的版本+槽段关系裁定立即止损或保留流量待复核；`alert_id` 幂等、旧版不撤新版槽位、止损后路由回退基线并留复核台账 | `src/push_ab_governor/late_alert_intake/contracts.py` `src/push_ab_governor/late_alert_intake/service.py` | `tests/test_late_alert_intake.py` |
 
 ## 关键工程约束与不变量
 
@@ -28,3 +29,4 @@
 | INV-06 | 历史评估窗口混入截断时刻之后的未来退订/投诉事件：严格拦截 `event_ts > evaluation_cutoff_ts` 与早于送达的因果异常事件并单独计数 | `src/push_ab_governor/unsub_guardrail_agg/welford_stream.py:149` | `tests/test_unsub_guardrail_agg.py::TestUnsubGuardrailAgg::test_future_unsubscribe_leakage_excluded` |
 | INV-07 | 零送达、零点击或零退订分组触发除零或虚假零宽区间：显式区分 `EMPTY_DELIVERY` / `ZERO_ENGAGEMENT` / `ZERO_POSITIVE_EVENTS` 并附 Wilson 区间 | `src/push_ab_governor/unsub_guardrail_agg/welford_stream.py:187` | `tests/test_unsub_guardrail_agg.py::TestUnsubGuardrailAgg::test_empty_delivery_and_zero_positive_cohorts_safe` |
 | INV-08 | 实验熔断或 Holdout 盐值/区间变更后继续命中旧路由缓存：缓存键绑定 `policy_version + salt + holdout + plan_digest + freeze_digest`，上游变动即失效重算 | `src/push_ab_governor/holdout_cohort_vault/cohort_guard.py:24` | `tests/test_holdout_cohort_vault.py::TestHoldoutCohortVault::test_stale_cache_invalidated_on_policy_or_freeze_change` |
+| INV-09 | 迟到旧版告警按现行实验 ID 直接回收会撤掉换版后新版仍在观察的流量；同告警重试还可能重复回收/重复落处置：补录入口以 `(domain_id, alert_id)` 唯一台账幂等回放，并按「告警版本 × 现行排槽版本与槽段身份」裁定——版本一致或告警槽段仍是现行 ACTIVE 段才立即止损，版本落后且槽段已迁移/换版则只入复核队列、零回收；止损后 `freeze_digest` 联动缓存失效且槽段用户路由回退基线 | `src/push_ab_governor/late_alert_intake/service.py` | `tests/test_late_alert_intake.py::TestLateAlertIntakeService` |

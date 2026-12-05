@@ -17,6 +17,7 @@
 5. **`tripwire_evaluator`**：执行双比例单侧上尾 Z 检验与最小样本门槛核验，判定实验是否触及退订率或投诉率熔断线。
 6. **`traffic_freeze_switch`**：维护熔断止损状态机，冻结越界实验、回收流量槽位回退基线策略并落盘止损工单。
 7. **`push_exp_journal`**：跨模块核验 `allocated + holdout + free == total_slots` 槽位守恒、零重叠与缓存摘要一致性，并原子导出 JSON 治理台账。
+8. **`late_alert_intake`（迟到告警补录入口 M8）**：接收熔断系统迟到的告警补录，按「告警引用排槽版本 × 现行排槽版本与槽段身份」裁定**立即止损**或**保留流量待复核**；以 `alert_id` 幂等去重，重试不重复回收槽位、不新增处置记录；旧版告警只入复核队列，绝不撤掉新版已生效槽位；止损后联动缓存失效与用户路由回退基线，并产出可复核的处置台账与路由核验。
 
 ## 快速运行（Python 3.11 纯标准库）
 
@@ -43,6 +44,8 @@ PYTHONPATH=src python3 -m push_ab_governor.api --host 0.0.0.0 --port 8000
 - `python3 -m push_ab_governor.cli allocate --plan sample_data/initial_slot_plan.json`：按权重执行最大余额法槽位分配。
 - `python3 -m push_ab_governor.cli evaluate --stream sample_data/breach_guardrail_stream.json --cutoff 1733300000`：聚合护栏事件并执行熔断统计检验。
 - `python3 -m push_ab_governor.cli journal --db-path /tmp/push_governor.db --export /tmp/journal.json`：对当前治理库执行守恒对账并原子导出 JSON。
+- `python3 -m push_ab_governor.cli backfill-alerts --alerts sample_data/late_alerts.json --db-path /tmp/push_governor.db --plan sample_data/initial_slot_plan.json`：从熔断补录入口批量接收迟到告警，输出版本裁定、幂等回放与复核队列 JSON。
+- `PYTHONPATH=src python3 scripts/verify_late_alert_backfill.py`：跑通「现行告警止损 → 重试幂等 → 换版旧告警待复核 → 复核确认/驳回」全叙事并输出 15 项不变量核验报告。
 
 ## HTTP API 端点
 
@@ -56,7 +59,26 @@ PYTHONPATH=src python3 -m push_ab_governor.api --host 0.0.0.0 --port 8000
 | `POST` | `/api/v1/guardrails/aggregate` | 聚合防穿越退订/投诉指标与 Welford 统计量 |
 | `POST` | `/api/v1/tripwire/evaluate` | 对聚合指标执行熔断统计检验 |
 | `POST` | `/api/v1/freeze/execute` | 触发熔断开关冻结实验并回收槽位 |
+| `POST` | `/api/v1/alerts/late-backfill` | 熔断补录入口：接收迟到告警并按版本关系裁定止损/待复核（兼容 `/api/v1/freeze/alert-backfill`、`/api/v1/alerts/backfill`、`/api/v1/late-alerts` 等别名） |
+| `GET` | `/api/v1/alerts/dispositions` | 查询可复核的迟到告警处置记录（可带 `alert_id`、`domain_id`） |
+| `GET` | `/api/v1/alerts/review-queue` | 查询版本已换版、保留流量待人工复核的告警队列 |
+| `POST` | `/api/v1/alerts/review/resolve` | 复核闭环：`CONFIRM_STOP_LOSS` 对现行版本落地止损，或 `DISMISS` 驳回 |
 | `GET` | `/api/v1/journal/reconcile` | 生成并核验跨模块槽位守恒治理台账 |
+
+### 迟到告警补录裁定契约（M8）
+
+- 每条告警必须携带稳定 `alert_id` 与它生成时依据的排槽版本（`plan_version`，兼容 `alert_plan_version`/`slot_plan_version`/`schedule_version` 等别名）。
+- 裁定矩阵：
+
+  | 告警版本与现行排槽关系 | 裁定 | 槽位/路由动作 | 处置码 |
+  |---|---|---|---|
+  | `alert_version == current_plan_version` | 立即止损 | M6 冻结 + M1 回收该实验现行槽位，缓存摘要变更并清理，带宽用户路由回退 `baseline_strategy` | `STOP_LOSS_EXECUTED` |
+  | `alert_version < current` 且告警引用的半开槽段与现行 `ACTIVE` 槽段完全一致（版本号仅因其他实验回收/等价重排前进） | 立即止损 | 同上，回收的正是告警所指的仍在线槽段 | `STOP_LOSS_EXECUTED`（关系码 `..._SAME_LIVE_SLOTS`） |
+  | `alert_version < current` 且槽段已迁移/实验已换版/无法核验 | 保留流量待复核 | **不调用回收**，写入 `alert_dispositions` 与复核队列，新版槽位保持 `ACTIVE`；复核可确认对现行版本止损或驳回 | `PENDING_REVIEW_VERSION_SUPERSEDED` |
+  | `alert_version > current` | 拒绝 | 409 `ALERT_VERSION_CONFLICT`，不落记录 | — |
+
+- 幂等：`(domain_id, alert_id)` 唯一约束 + 处置表预读；同告警重试直接回放原处置（`duplicate=true`），不再次回收、不新增处置/审计记录。
+- 每条处置持久化完整裁定理由、版本关系、工单 ID、回收槽数与路由核验结果（`routing_check.all_routed_to_baseline`），可经 `GET /api/v1/alerts/dispositions` 与 `alert_review_actions` 审计 trail 复核。
 
 ## Docker 运行
 

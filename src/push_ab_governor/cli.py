@@ -19,6 +19,7 @@ from push_ab_governor.holdout_cohort_vault.service import HoldoutCohortVaultServ
 from push_ab_governor.mutex_overlap_auditor.contracts import SlotClaim
 from push_ab_governor.mutex_overlap_auditor.service import MutexOverlapAuditorService
 from push_ab_governor.push_exp_journal.service import PushExpJournalService
+from push_ab_governor.late_alert_intake.service import LateAlertIntakeService
 from push_ab_governor.slot_budget_allocator.contracts import SlotDemand
 from push_ab_governor.slot_budget_allocator.service import SlotBudgetAllocatorService
 from push_ab_governor.traffic_freeze_switch.service import TrafficFreezeSwitchService
@@ -333,6 +334,115 @@ def run_degraded() -> dict[str, Any]:
     }
 
 
+def run_backfill_alerts(
+    alerts_path: str | Path,
+    db_path: str,
+    *,
+    plan_path: str | Path | None = None,
+    domain_override: str | None = None,
+) -> dict[str, Any]:
+    """Load a late-alert batch file and run version-aware backfill adjudication."""
+    alerts_doc = _load_json(Path(alerts_path))
+    if isinstance(alerts_doc, list):
+        raw_alerts: list[dict[str, Any]] = alerts_doc
+        envelope_domain = None
+    elif isinstance(alerts_doc, dict):
+        if alerts_doc.get("alert_id") and not (
+            alerts_doc.get("alerts") or alerts_doc.get("items") or alerts_doc.get("late_alerts")
+        ):
+            # A single alert object rather than a batch envelope.
+            raw_alerts = [alerts_doc]
+        else:
+            raw_alerts = list(
+                alerts_doc.get("alerts")
+                or alerts_doc.get("items")
+                or alerts_doc.get("late_alerts")
+                or []
+            )
+        envelope_domain = alerts_doc.get("domain_id")
+    else:
+        raise ValueError("alerts file must contain a JSON object or array")
+
+    policy_cfg = load_policy_config()
+    default_domain = str(domain_override or envelope_domain or policy_cfg["domain_id"])
+
+    store = MutexWalStore(db_path)
+    try:
+        allocator = SlotBudgetAllocatorService(store)
+        vault = HoldoutCohortVaultService(store)
+        freezer = TrafficFreezeSwitchService(
+            store,
+            allocator,
+            fallback_strategy=str(policy_cfg["freeze_policy"]["fallback_strategy"]),
+        )
+
+        if plan_path is not None:
+            plan_doc = _load_json(Path(plan_path))
+            plan_domain = str(plan_doc.get("domain_id", default_domain))
+            snapshot = allocator.commit_plan(
+                domain_id=plan_domain,
+                demands=_demands_from_raw(plan_doc["demands"]),
+                expected_version=int(plan_doc.get("expected_version", 0)),
+                total_slots=int(plan_doc.get("total_slots", policy_cfg["total_slots"])),
+                holdout_low=int(plan_doc.get("holdout_low", policy_cfg["holdout_band"]["low"])),
+                holdout_high=int(plan_doc.get("holdout_high", policy_cfg["holdout_band"]["high"])),
+            )
+            holdout_cfg = policy_cfg["holdout_band"]
+            vault.upsert_policy(
+                HoldoutPolicy(
+                    domain_id=plan_domain,
+                    policy_version=int(plan_doc.get("policy_version", holdout_cfg["policy_version"])),
+                    holdout_low=snapshot.holdout_low,
+                    holdout_high=snapshot.holdout_high,
+                    salt=str(plan_doc.get("holdout_salt", holdout_cfg["salt"])),
+                    baseline_strategy=str(
+                        plan_doc.get("baseline_strategy", holdout_cfg["baseline_strategy"])
+                    ),
+                ),
+                total_slots=snapshot.total_slots,
+            )
+            default_domain = plan_domain
+
+        intake = LateAlertIntakeService(
+            store,
+            allocator,
+            freezer,
+            vault=vault,
+            default_domain=default_domain,
+        )
+
+        normalized: list[dict[str, Any]] = []
+        for item in raw_alerts:
+            if isinstance(item, dict) and not item.get("domain_id"):
+                item = {**item, "domain_id": default_domain}
+            normalized.append(item)
+
+        dispositions = intake.intake_batch(normalized)
+        records = [d.to_dict() for d in dispositions]
+        counts: dict[str, int] = {}
+        duplicates = 0
+        for record in records:
+            code = str(record["disposition"])
+            counts[code] = counts.get(code, 0) + 1
+            if record.get("duplicate"):
+                duplicates += 1
+
+        review_queue = intake.list_review_queue(default_domain)
+        return {
+            "mode": "backfill_alerts",
+            "db_path": db_path,
+            "domain_id": default_domain,
+            "total": len(records),
+            "duplicate_replays": duplicates,
+            "disposition_counts": counts,
+            "results": records,
+            "review_queue_size": len(review_queue),
+            "review_queue": review_queue,
+        }
+    finally:
+        store.close()
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="push_ab_governor.cli",
@@ -360,6 +470,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_jrn.add_argument("--db-path", required=True, help="SQLite WAL database path")
     p_jrn.add_argument("--domain", default="push_global_mutex_v1", help="Mutex domain identifier")
     p_jrn.add_argument("--export", default=None, help="Optional atomic JSON export path")
+
+    def _add_backfill_args(p: argparse.ArgumentParser) -> None:
+        p.add_argument("--alerts", required=True, help="Path to late alerts JSON file")
+        p.add_argument("--db-path", required=True, help="SQLite WAL database path")
+        p.add_argument("--plan", default=None, help="Optional slot plan JSON to commit first")
+        p.add_argument("--domain", default=None, help="Override domain identifier")
+
+    p_backfill = sub.add_parser(
+        "backfill-alerts",
+        help="Receive late circuit-breaker alerts and adjudicate version-scoped stop-loss",
+    )
+    _add_backfill_args(p_backfill)
+    p_backfill_alias = sub.add_parser("backfill", help="Alias for `backfill-alerts`")
+    _add_backfill_args(p_backfill_alias)
 
     return parser
 
@@ -443,6 +567,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             exported_path = str(journal_svc.export_journal_atomic(entry, args.export))
         store.close()
         payload = {"journal": entry.to_dict(), "exported_path": exported_path}
+    elif args.command in ("backfill-alerts", "backfill"):
+        payload = run_backfill_alerts(
+            args.alerts,
+            args.db_path,
+            plan_path=args.plan,
+            domain_override=args.domain,
+        )
     else:
         parser.error(f"unknown command: {args.command}")
         return 2

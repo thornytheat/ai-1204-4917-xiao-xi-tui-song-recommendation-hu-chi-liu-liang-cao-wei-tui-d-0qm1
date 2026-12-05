@@ -21,6 +21,7 @@
 | 护栏熔断检验 (`tripwire_evaluator`) | 相对留出基线执行双比例单侧上尾 Z 检验与最小样本门控裁决 | `POST /api/v1/tripwire/evaluate` | `src/push_ab_governor/tripwire_evaluator/contracts.py` `src/push_ab_governor/tripwire_evaluator/guardrail_test.py` `src/push_ab_governor/tripwire_evaluator/service.py` | `tests/test_tripwire_evaluator.py` |
 | 流量熔断开关 (`traffic_freeze_switch`) | 按有限状态机冻结越界实验、回收流量槽位回退基线并签发止损工单 | `POST /api/v1/freeze/execute` | `src/push_ab_governor/traffic_freeze_switch/contracts.py` `src/push_ab_governor/traffic_freeze_switch/breaker_fsm.py` `src/push_ab_governor/traffic_freeze_switch/service.py` | `tests/test_traffic_freeze_switch.py` |
 | 实验治理对账台账 (`push_exp_journal`) | 跨模块核验 10,000 槽位守恒、零重叠与缓存对齐并原子导出 JSON | `GET /api/v1/journal/reconcile` | `src/push_ab_governor/push_exp_journal/contracts.py` `src/push_ab_governor/push_exp_journal/reconciler.py` `src/push_ab_governor/push_exp_journal/service.py` | `tests/test_push_exp_journal.py` |
+| 迟到告警补录裁定 (`late_alert_intake`) | 接收熔断迟到告警，按告警版本与现行排槽（版本+槽段身份）裁定立即止损或保留流量待复核；`alert_id` 幂等回放，旧版告警不撤新版槽位，止损后路由回退基线并留可复核台账与复核闭环 | `POST /api/v1/alerts/late-backfill`（兼容 `/api/v1/freeze/alert-backfill` 等别名）、`GET /api/v1/alerts/review-queue`、`POST /api/v1/alerts/review/resolve` | `src/push_ab_governor/late_alert_intake/contracts.py` `src/push_ab_governor/late_alert_intake/service.py` | `tests/test_late_alert_intake.py` |
 
 ## 3. 边界条件与可靠性设计
 

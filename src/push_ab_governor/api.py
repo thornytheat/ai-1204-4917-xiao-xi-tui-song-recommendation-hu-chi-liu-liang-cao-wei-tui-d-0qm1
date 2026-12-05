@@ -16,6 +16,8 @@ from push_ab_governor.core.mutex_wal_db import (
     GuardrailValidationError,
     HoldoutViolationError,
     InvalidSlotRangeError,
+    LateAlertValidationError,
+    LateAlertVersionConflict,
     MutexWalStore,
     OptimisticLockError,
     SlotOverlapError,
@@ -23,6 +25,7 @@ from push_ab_governor.core.mutex_wal_db import (
 )
 from push_ab_governor.holdout_cohort_vault.contracts import HoldoutPolicy
 from push_ab_governor.holdout_cohort_vault.service import HoldoutCohortVaultService
+from push_ab_governor.late_alert_intake.service import LateAlertIntakeService
 from push_ab_governor.mutex_overlap_auditor.contracts import SlotClaim
 from push_ab_governor.mutex_overlap_auditor.service import MutexOverlapAuditorService
 from push_ab_governor.push_exp_journal.service import PushExpJournalService
@@ -42,16 +45,60 @@ REGISTERED_ROUTES: tuple[dict[str, str], ...] = (
     {"method": "POST", "path": "/api/v1/guardrails/aggregate", "summary": "Aggregate point-in-time push guardrail metrics"},
     {"method": "POST", "path": "/api/v1/tripwire/evaluate", "summary": "Evaluate guardrail breach via two-proportion Z-test"},
     {"method": "POST", "path": "/api/v1/freeze/execute", "summary": "Freeze breaching experiment and reclaim traffic slots"},
+    {"method": "POST", "path": "/api/v1/alerts/late-backfill", "summary": "Backfill a late circuit-breaker alert with version-relation adjudication"},
+    {"method": "GET", "path": "/api/v1/alerts/dispositions", "summary": "List reviewable late-alert disposition records"},
+    {"method": "GET", "path": "/api/v1/alerts/review-queue", "summary": "List version-superseded late alerts awaiting manual review"},
+    {"method": "POST", "path": "/api/v1/alerts/review/resolve", "summary": "Confirm stop-loss against current generation or dismiss a held alert"},
     {"method": "GET", "path": "/api/v1/journal/reconcile", "summary": "Reconcile cross-module invariants and persist journal"},
+)
+
+# Path aliases accepted by the late-alert backfill entry so upstream callers using
+# the freeze/backfill or alert vocabulary reach the same adjudication service.
+LATE_ALERT_BACKFILL_ROUTES: frozenset[str] = frozenset(
+    {
+        "/api/v1/alerts/late-backfill",
+        "/api/v1/alerts/late-alert",
+        "/api/v1/alerts/late-alerts",
+        "/api/v1/alerts/backfill",
+        "/api/v1/alerts/ingest",
+        "/api/v1/alerts",
+        "/api/v1/alert/backfill",
+        "/api/v1/alert/late-backfill",
+        "/api/v1/late-alerts",
+        "/api/v1/late-alert/backfill",
+        "/api/v1/freeze/backfill",
+        "/api/v1/freeze/backfill-alert",
+        "/api/v1/freeze/backfill-late-alert",
+        "/api/v1/freeze/alert-backfill",
+        "/api/v1/freeze/late-alert",
+        "/api/v1/freeze/late-alerts",
+        "/api/v1/freeze/late-alert-backfill",
+        "/api/v1/circuit-breaker/backfill",
+        "/api/v1/circuit-breaker/late-alert",
+        "/api/v1/circuit-breaker/late-alerts",
+        "/api/v1/breaker/backfill",
+        "/api/v1/breaker/late-alert",
+    }
+)
+LATE_ALERT_DISPOSITION_ROUTES: frozenset[str] = frozenset(
+    {"/api/v1/alerts/dispositions", "/api/v1/alerts/list"}
+)
+LATE_ALERT_REVIEW_QUEUE_ROUTES: frozenset[str] = frozenset(
+    {"/api/v1/alerts/review-queue", "/api/v1/alerts/reviews", "/api/v1/alerts/review"}
+)
+LATE_ALERT_REVIEW_RESOLVE_ROUTES: frozenset[str] = frozenset(
+    {"/api/v1/alerts/review/resolve", "/api/v1/alerts/review/action"}
 )
 
 ERROR_STATUS_MAP: dict[type[GovernorError], int] = {
     OptimisticLockError: 409,
     SlotOverlapError: 409,
     FreezeStateError: 409,
+    LateAlertVersionConflict: 409,
     InvalidSlotRangeError: 400,
     HoldoutViolationError: 400,
     GuardrailValidationError: 400,
+    LateAlertValidationError: 400,
 }
 
 
@@ -74,6 +121,16 @@ class GovernorApplication:
             fallback_strategy=str(self.policy["freeze_policy"]["fallback_strategy"]),
         )
         self.journal = PushExpJournalService(self.store)
+        self.alert_intake = LateAlertIntakeService(
+            self.store,
+            self.allocator,
+            self.freezer,
+            vault=self.vault,
+            default_domain=str(self.policy["domain_id"]),
+        )
+        # Convenience aliases for programmatic callers / alternate entry naming.
+        self.late_alert_intake = self.alert_intake
+        self.backfill_service = self.alert_intake
 
     def close(self) -> None:
         self.store.close()
@@ -112,6 +169,39 @@ class GovernorApplication:
                 return 200, self._handle_tripwire_evaluate(body)
             if verb == "POST" and route == "/api/v1/freeze/execute":
                 return 200, self._handle_freeze_execute(body)
+            if verb == "POST" and route in LATE_ALERT_BACKFILL_ROUTES:
+                return 200, self._handle_late_alert_backfill(body)
+            if verb == "GET" and route == "/api/v1/alerts":
+                return 200, self._handle_alert_dispositions(
+                    query.get("domain_id") or str(self.policy["domain_id"]), None
+                )
+            if verb == "GET" and route in LATE_ALERT_DISPOSITION_ROUTES:
+                return 200, self._handle_alert_dispositions(
+                    query.get("domain_id") or str(self.policy["domain_id"]),
+                    query.get("alert_id"),
+                )
+            if verb == "GET" and route in LATE_ALERT_REVIEW_QUEUE_ROUTES:
+                domain_id = query.get("domain_id") or str(self.policy["domain_id"])
+                return 200, {
+                    "domain_id": domain_id,
+                    "total": len(self.alert_intake.list_review_queue(domain_id)),
+                    "review_queue": self.alert_intake.list_review_queue(domain_id),
+                }
+            if verb == "GET" and route == "/api/v1/alerts/review-actions":
+                domain_id = query.get("domain_id") or str(self.policy["domain_id"])
+                return 200, {
+                    "domain_id": domain_id,
+                    "actions": self.alert_intake.review_actions(domain_id, query.get("alert_id")),
+                }
+            if verb == "POST" and route in LATE_ALERT_REVIEW_RESOLVE_ROUTES:
+                return 200, self._handle_alert_review_resolve(body)
+            if verb == "POST" and route in LATE_ALERT_REVIEW_QUEUE_ROUTES:
+                return 200, self._handle_alert_review_resolve(body)
+            if verb == "GET" and route.startswith("/api/v1/alerts/"):
+                alert_id = route.rsplit("/", 1)[-1]
+                return 200, self._handle_alert_dispositions(
+                    query.get("domain_id") or str(self.policy["domain_id"]), alert_id
+                )
             if verb == "GET" and route == "/api/v1/journal/reconcile":
                 domain_id = query.get("domain_id") or str(self.policy["domain_id"])
                 return 200, self._handle_journal_reconcile(domain_id)
@@ -296,6 +386,100 @@ class GovernorApplication:
                 freeze_digest=order.freeze_digest,
             )
         return order.to_dict()
+
+    @staticmethod
+    def _extract_alert_batch(body: Any) -> list[Any] | None:
+        """Return the alert list when the envelope is a batch, else None for a single alert."""
+        if isinstance(body, list):
+            return body
+        if isinstance(body, dict):
+            for key in ("alerts", "items", "late_alerts", "alert_batch", "events"):
+                value = body.get(key)
+                if isinstance(value, list):
+                    return value
+        return None
+
+    def _handle_late_alert_backfill(self, body: dict[str, Any] | list[Any]) -> dict[str, Any]:
+        """Receive one late alert or a batch and return reviewable disposition result(s)."""
+        # Tolerate a single gateway envelope wrapping the batch/alert under ``data``.
+        if (
+            isinstance(body, dict)
+            and isinstance(body.get("data"), (dict, list))
+            and not any(key in body for key in ("alerts", "items", "late_alerts", "alert_batch"))
+        ):
+            body = body["data"]  # type: ignore[assignment]
+        envelope_domain = (
+            str(body.get("domain_id") or self.policy["domain_id"])
+            if isinstance(body, dict)
+            else str(self.policy["domain_id"])
+        )
+        batch = self._extract_alert_batch(body)
+        if batch is not None:
+            normalized_batch: list[Any] = []
+            for item in batch:
+                if isinstance(item, dict) and not item.get("domain_id"):
+                    item = {**item, "domain_id": envelope_domain}
+                normalized_batch.append(item)
+            dispositions = [self.alert_intake.intake_alert(item) for item in normalized_batch]
+            records = [item.to_dict() for item in dispositions]
+            counts: dict[str, int] = {}
+            duplicates = 0
+            for record in records:
+                code = str(record["disposition"])
+                counts[code] = counts.get(code, 0) + 1
+                if record.get("duplicate"):
+                    duplicates += 1
+            return {
+                "mode": "batch_backfill",
+                "domain_id": envelope_domain,
+                "total": len(records),
+                "duplicate_replays": duplicates,
+                "disposition_counts": counts,
+                "results": records,
+            }
+        if isinstance(body, dict) and not body.get("domain_id"):
+            body = {**body, "domain_id": envelope_domain}
+        disposition = self.alert_intake.intake_alert(body)  # type: ignore[arg-type]
+        return disposition.to_dict()
+
+    def _handle_alert_dispositions(
+        self, domain_id: str, alert_id: str | None
+    ) -> dict[str, Any]:
+        if alert_id:
+            disposition = self.alert_intake.get_disposition(alert_id, domain_id)
+            if disposition is None:
+                return {
+                    "domain_id": domain_id,
+                    "alert_id": alert_id,
+                    "found": False,
+                    "disposition": None,
+                }
+            return {"domain_id": domain_id, "found": True, "disposition": disposition.to_dict()}
+        records = self.alert_intake.list_dispositions(domain_id)
+        return {
+            "domain_id": domain_id,
+            "total": len(records),
+            "dispositions": [record.to_dict() for record in records],
+        }
+
+    def _handle_alert_review_resolve(self, body: dict[str, Any]) -> dict[str, Any]:
+        alert_id = str(body["alert_id"])
+        decision = str(
+            body.get("decision")
+            or body.get("action")
+            or body.get("review_decision")
+            or body.get("resolution")
+            or ""
+        )
+        domain_raw = body.get("domain_id")
+        disposition = self.alert_intake.resolve_review(
+            alert_id=alert_id,
+            decision=decision,
+            reviewer=str(body.get("reviewer", body.get("operator", "oncall_reviewer"))),
+            note=str(body.get("note", body.get("comment", ""))),
+            domain_id=str(domain_raw) if domain_raw is not None else None,
+        )
+        return disposition.to_dict()
 
     def _handle_journal_reconcile(self, domain_id: str) -> dict[str, Any]:
         snapshot = self.allocator.load_snapshot(domain_id)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Sequence
 
 from push_ab_governor.core.mutex_wal_db import (
@@ -130,6 +131,28 @@ class SlotBudgetAllocatorService:
                     )
                     for band in bands
                 ],
+            )
+            conn.execute(
+                """
+                INSERT INTO slot_plan_revisions (
+                    domain_id, plan_version, total_slots, holdout_low, holdout_high,
+                    plan_digest, bands_json, committed_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(domain_id, plan_version) DO UPDATE SET
+                    plan_digest = excluded.plan_digest,
+                    bands_json = excluded.bands_json,
+                    committed_at = excluded.committed_at
+                """,
+                (
+                    domain_id,
+                    next_version,
+                    total_slots,
+                    holdout_low,
+                    holdout_high,
+                    digest,
+                    json.dumps([b.to_dict() for b in bands], ensure_ascii=False, sort_keys=True),
+                    now,
+                ),
             )
 
         snapshot = AllocationSnapshot(
@@ -277,6 +300,28 @@ class SlotBudgetAllocatorService:
                 WHERE domain_id = ?
                 """,
                 (next_version, new_digest, now, domain_id),
+            )
+            conn.execute(
+                """
+                INSERT INTO slot_plan_revisions (
+                    domain_id, plan_version, total_slots, holdout_low, holdout_high,
+                    plan_digest, bands_json, committed_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(domain_id, plan_version) DO UPDATE SET
+                    plan_digest = excluded.plan_digest,
+                    bands_json = excluded.bands_json,
+                    committed_at = excluded.committed_at
+                """,
+                (
+                    domain_id,
+                    next_version,
+                    total_slots,
+                    holdout_low,
+                    holdout_high,
+                    new_digest,
+                    json.dumps([b.to_dict() for b in bands], ensure_ascii=False, sort_keys=True),
+                    now,
+                ),
             )
 
         active_sum = sum(b.slot_count for b in bands if b.status == "ACTIVE")

@@ -60,6 +60,18 @@ class FreezeStateError(GovernorError):
     error_code = "INVALID_FREEZE_TRANSITION"
 
 
+class LateAlertValidationError(GovernorError):
+    """Raised when a late circuit-breaker alert payload is structurally invalid."""
+
+    error_code = "LATE_ALERT_INVALID"
+
+
+class LateAlertVersionConflict(GovernorError):
+    """Raised when a late alert references a schedule version newer than the current plan."""
+
+    error_code = "ALERT_VERSION_CONFLICT"
+
+
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS slot_plans (
     domain_id TEXT PRIMARY KEY,
@@ -145,6 +157,75 @@ CREATE TABLE IF NOT EXISTS governance_journals (
     cache_aligned INTEGER NOT NULL,
     payload_json TEXT NOT NULL,
     created_at REAL NOT NULL
+);
+
+-- Append-only per-version slot schedule history used to adjudicate whether a
+-- late alert's referenced schedule generation matches the current effective one.
+CREATE TABLE IF NOT EXISTS slot_plan_revisions (
+    domain_id TEXT NOT NULL,
+    plan_version INTEGER NOT NULL,
+    total_slots INTEGER NOT NULL,
+    holdout_low INTEGER NOT NULL,
+    holdout_high INTEGER NOT NULL,
+    plan_digest TEXT NOT NULL,
+    bands_json TEXT NOT NULL,
+    committed_at REAL NOT NULL,
+    PRIMARY KEY (domain_id, plan_version)
+);
+
+-- Immutable intake ledger: one row per inbound late alert keyed by alert identity.
+CREATE TABLE IF NOT EXISTS late_alerts (
+    alert_id TEXT NOT NULL,
+    domain_id TEXT NOT NULL,
+    experiment_id TEXT NOT NULL,
+    alert_plan_version INTEGER NOT NULL,
+    alert_ts REAL,
+    severity TEXT NOT NULL DEFAULT '',
+    reason_code TEXT NOT NULL DEFAULT '',
+    trigger_metric TEXT NOT NULL DEFAULT '',
+    p_value REAL,
+    source TEXT NOT NULL DEFAULT '',
+    payload_json TEXT NOT NULL,
+    received_at REAL NOT NULL,
+    PRIMARY KEY (domain_id, alert_id)
+);
+
+-- Exactly one disposition record per (domain, alert_id); retries replay this row
+-- instead of re-running reclamation or appending another disposition.
+CREATE TABLE IF NOT EXISTS alert_dispositions (
+    disposition_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    alert_id TEXT NOT NULL,
+    domain_id TEXT NOT NULL,
+    experiment_id TEXT NOT NULL,
+    disposition_code TEXT NOT NULL,
+    version_relation TEXT NOT NULL,
+    alert_plan_version INTEGER NOT NULL,
+    current_plan_version INTEGER,
+    duplicate INTEGER NOT NULL DEFAULT 0,
+    ticket_id TEXT,
+    reclaimed_slots INTEGER NOT NULL DEFAULT 0,
+    new_plan_version INTEGER,
+    freeze_version INTEGER,
+    review_id TEXT,
+    review_status TEXT,
+    rationale TEXT NOT NULL DEFAULT '',
+    payload_json TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL,
+    UNIQUE (domain_id, alert_id)
+);
+
+-- Reviewer actions on held (version-superseded) late alerts: create/confirm/dismiss.
+CREATE TABLE IF NOT EXISTS alert_review_actions (
+    action_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    alert_id TEXT NOT NULL,
+    domain_id TEXT NOT NULL,
+    action TEXT NOT NULL,
+    reviewer TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    disposition_code TEXT NOT NULL DEFAULT '',
+    ticket_id TEXT,
+    recorded_at REAL NOT NULL
 );
 """
 

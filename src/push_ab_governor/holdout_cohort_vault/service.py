@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from push_ab_governor.core.mutex_wal_db import (
     HoldoutViolationError,
     MutexWalStore,
@@ -10,6 +12,7 @@ from push_ab_governor.core.mutex_wal_db import (
 from push_ab_governor.holdout_cohort_vault.cohort_guard import (
     assert_holdout_band_unbreached,
     compute_routing_cache_digest,
+    find_users_in_range,
     resolve_user_assignment,
 )
 from push_ab_governor.holdout_cohort_vault.contracts import (
@@ -207,3 +210,62 @@ class HoldoutCohortVaultService:
             stale_entries=stale,
             cache_aligned=(stale == 0),
         )
+
+    def probe_band_routing(
+        self,
+        *,
+        snapshot: AllocationSnapshot,
+        band_low: int,
+        band_high: int,
+        freeze_digest: str = "no_freeze",
+        frozen_experiments: set[str] | None = None,
+        prefix: str = "route_probe_",
+        limit: int = 5,
+    ) -> dict[str, Any]:
+        """Discover deterministic users hashing into a band and report their resolved targets.
+
+        Used after a stop-loss lands to prove that users whose buckets belonged to the
+        reclaimed experiment band no longer route to the experiment's old destination.
+        """
+        policy = self.load_policy(snapshot.domain_id)
+        if policy is None:
+            return {"checked": False, "reason": "HOLDOUT_POLICY_NOT_CONFIGURED", "probes": []}
+
+        discovered = find_users_in_range(
+            prefix=prefix,
+            salt=policy.salt,
+            total_slots=snapshot.total_slots,
+            target_low=band_low,
+            target_high=band_high,
+            limit=limit,
+        )
+        probes: list[dict[str, Any]] = []
+        for user_id, bucket_id in discovered:
+            decision = self.route_user(
+                user_id=user_id,
+                snapshot=snapshot,
+                freeze_digest=freeze_digest,
+                frozen_experiments=frozen_experiments,
+            )
+            probes.append(
+                {
+                    "user_id": user_id,
+                    "bucket_id": bucket_id,
+                    "assigned_target": decision.assigned_target,
+                    "is_holdout": decision.is_holdout,
+                    "cache_hit": decision.cache_hit,
+                    "cache_digest": decision.cache_digest,
+                }
+            )
+        baseline = policy.baseline_strategy
+        all_to_baseline = bool(probes) and all(p["assigned_target"] == baseline for p in probes)
+        targets = sorted({p["assigned_target"] for p in probes})
+        return {
+            "checked": True,
+            "band": [band_low, band_high],
+            "baseline_strategy": baseline,
+            "probed_users": len(probes),
+            "all_routed_to_baseline": all_to_baseline,
+            "distinct_targets": targets,
+            "probes": probes,
+        }

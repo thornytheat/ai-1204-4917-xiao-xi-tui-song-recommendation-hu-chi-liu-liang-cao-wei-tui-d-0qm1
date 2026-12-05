@@ -16,6 +16,8 @@ M1 slot_budget_allocator ◄── M2 mutex_overlap_auditor (contracts)
           └────────────────── M7 push_exp_journal (仅引用 M1..M6 的 contracts)
 ```
 
+M8 `late_alert_intake`（熔断补录入口）编排 M1/M3/M6 的公开门面与 M5 contracts，持久化 `late_alerts`、`alert_dispositions`、`alert_review_actions` 与 `slot_plan_revisions`，不被 M1..M7 反向依赖。
+
 跨模块导入仅允许经由目标模块的公开门面（`__init__.py`、`contracts.py`、`service.py`），禁止穿透内部引擎文件。
 
 ## 2. 核心数学公式与数值容限
@@ -81,7 +83,22 @@ $$
 | `MUTEX_SLOT_OVERLAP` (HTTP 409) | M2 | 严格模式下检出半开区间重叠或侵入 Holdout |
 | `HOLDOUT_BAND_VIOLATION` (HTTP 400) | M1/M3 | 实验段侵犯 Holdout 或策略参数非法 |
 | `INVALID_FREEZE_TRANSITION` (HTTP 409) | M6 | 非法熔断状态跳转或试图对 `PASS` 实验强行冻结 |
+| `LATE_ALERT_INVALID` (HTTP 400) | M8 | 迟到告警缺少稳定 `alert_id`/`experiment_id`/排槽版本，或版本/时间戳/数值字段结构非法 |
+| `ALERT_VERSION_CONFLICT` (HTTP 409) | M8 | 迟到告警引用的排槽版本新于现行 `plan_version`（无法对应任何已提交排槽） |
+
+### 3.3 迟到告警补录裁定与幂等契约（M8 `late_alert_intake`）
+
+补录入口 `POST /api/v1/alerts/late-backfill`（及 `/api/v1/freeze/alert-backfill`、`/api/v1/alerts/backfill`、`/api/v1/late-alerts` 等别名）接收单条告警或 `{"alerts": [...]}` 批次。告警身份键为 `(domain_id, alert_id)`，排槽版本字段接受 `plan_version`/`alert_plan_version`/`slot_plan_version`/`schedule_version`/`alert_version` 别名。
+
+1. **版本+槽段关系裁定**：载入现行 `slot_plans.plan_version` 与 `slot_allocations`，并经只增表 `slot_plan_revisions` 取回告警版本对应的历史槽段。
+   - `alert_version == current_version` → `ALERT_VERSION_MATCHES_CURRENT_SCHEDULE`，执行 M6 冻结 + M1 回收（`STOP_LOSS_EXECUTED`）。
+   - `alert_version < current_version` 且告警版本记录的实验半开槽段 `[low, high)` 与现行 `ACTIVE` 槽段逐坐标一致（版本前进仅来自其他实验回收或等价重排）→ `ALERT_VERSION_BEHIND_CURRENT_SAME_LIVE_SLOTS`，同样立即止损；回收的就是告警所指仍在线的槽段。
+   - `alert_version < current_version` 但槽段迁移、实验换版/退役或历史无法核验 → `ALERT_VERSION_BEHIND_CURRENT_SCHEDULE`，只写处置与复核队列（`PENDING_REVIEW_VERSION_SUPERSEDED`），**不调用回收、不新增冻结**，新版槽位保持 `ACTIVE`。
+   - `alert_version > current_version` → 抛 `ALERT_VERSION_CONFLICT`（409），不落记录。
+2. **重试幂等**：`alert_dispositions` 对 `(domain_id, alert_id)` 有唯一约束；命中既有处置时直接回放其序列化结果并置 `duplicate=true, idempotent_replay=true`，不再进入冻结引擎、不写 `late_alerts`/`alert_dispositions`/`alert_review_actions`/`freeze_audit_log`。并发同键提交由唯一约束 + 竞态重读兜底。
+3. **止损后路由收敛**：止损事务提交后重算 `freeze_digest`，清理摘要失配的 `routing_cache_entries`，并对回收槽段内确定性哈希命中的用户执行 `probe_band_routing`；处置结果内含 `routing_check.all_routed_to_baseline` 与探针明细，证明相关用户不再命中实验旧去向。
+4. **复核闭环**：`POST /api/v1/alerts/review/resolve` 对 `OPEN` 复核项执行 `CONFIRM_STOP_LOSS`（以复核者授权对**现行**槽段走 M6/M1 止损，处置码 `REVIEW_CONFIRMED_STOP_LOSS`）或 `DISMISS`（`REVIEW_DISMISSED`）；每次动作写入 `alert_review_actions`，处置行原地更新且每告警仍只有一条处置记录。
 
 ## 4. 存储表结构与原子导出
 
-SQLite WAL 模式（`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;`）维护 7 张表：`slot_plans`、`slot_allocations`、`holdout_policies`、`routing_cache_entries`、`freeze_switches`、`freeze_audit_log`、`governance_journals`。JSON 台账导出采用同目录临时文件 + `fsync` + `os.replace` 原子替换，确保断电或并发读取不出现半截文件。
+SQLite WAL 模式（`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;`）维护 11 张表：`slot_plans`、`slot_allocations`、`holdout_policies`、`routing_cache_entries`、`freeze_switches`、`freeze_audit_log`、`governance_journals`，以及 M8 的只增排槽历史 `slot_plan_revisions`（每个 `plan_version` 的全量 bands JSON，供旧告警版本关系核验）、告警入账台账 `late_alerts`（`(domain_id, alert_id)` 主键）、每告警唯一处置表 `alert_dispositions`（`UNIQUE(domain_id, alert_id)`，存裁定码/关系/工单/回收数/路由核验/完整 payload）与复核动作 trail `alert_review_actions`。JSON 台账导出采用同目录临时文件 + `fsync` + `os.replace` 原子替换，确保断电或并发读取不出现半截文件。
