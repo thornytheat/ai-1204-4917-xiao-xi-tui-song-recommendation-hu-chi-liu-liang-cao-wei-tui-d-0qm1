@@ -1,0 +1,19 @@
+services:
+  push-ab-governor:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: push-ab-governor-4917
+    ports:
+      - "18217:8000"
+    environment:
+      PUSH_GOV_HOST: "0.0.0.0"
+      PUSH_GOV_PORT: "8000"
+      PUSH_GOV_DB_PATH: "/app/data/push_governor.sqlite3"
+      PUSH_GOV_POLICY_PATH: "/app/configs/push_mutex_policy.json"
+    volumes:
+      - push_governor_data:/app/data
+    restart: unless-stopped
+
+volumes:
+  push_governor_data:

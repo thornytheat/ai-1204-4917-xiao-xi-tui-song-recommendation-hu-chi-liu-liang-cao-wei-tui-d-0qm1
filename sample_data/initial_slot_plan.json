@@ -1,0 +1,44 @@
+{
+  "domain_id": "push_global_mutex_v1",
+  "expected_version": 0,
+  "total_slots": 10000,
+  "holdout_low": 0,
+  "holdout_high": 500,
+  "holdout_salt": "push_holdout_salt_2026q4",
+  "policy_version": 1,
+  "baseline_strategy": "baseline_digest_push",
+  "demands": [
+    {
+      "experiment_id": "exp_recall_fresh_rank",
+      "channel": "app_push",
+      "weight": 2.5,
+      "priority_rank": 10,
+      "min_slots": 500,
+      "max_slots": null
+    },
+    {
+      "experiment_id": "exp_silent_winback_aggressive",
+      "channel": "app_push",
+      "weight": 2.0,
+      "priority_rank": 20,
+      "min_slots": 500,
+      "max_slots": null
+    },
+    {
+      "experiment_id": "exp_evening_digest_personalized",
+      "channel": "app_push",
+      "weight": 3.0,
+      "priority_rank": 30,
+      "min_slots": 500,
+      "max_slots": null
+    },
+    {
+      "experiment_id": "exp_price_drop_alert_v2",
+      "channel": "app_push",
+      "weight": 1.5,
+      "priority_rank": 40,
+      "min_slots": 500,
+      "max_slots": null
+    }
+  ]
+}

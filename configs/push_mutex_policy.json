@@ -1,0 +1,25 @@
+{
+  "domain_id": "push_global_mutex_v1",
+  "total_slots": 10000,
+  "holdout_band": {
+    "low": 0,
+    "high": 500,
+    "salt": "push_holdout_salt_2026q4",
+    "policy_version": 1,
+    "baseline_strategy": "baseline_digest_push"
+  },
+  "guardrail_thresholds": {
+    "max_unsub_rate": 0.015,
+    "max_complaint_rate": 0.004,
+    "max_unsub_abs_lift": 0.006,
+    "max_complaint_abs_lift": 0.002,
+    "alpha": 0.05,
+    "min_deliveries": 200,
+    "welford_eps": 1e-12
+  },
+  "freeze_policy": {
+    "cooldown_seconds": 3600,
+    "fallback_strategy": "baseline_digest_push",
+    "reclaim_to_free_pool": true
+  }
+}

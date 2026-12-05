@@ -1,0 +1,15 @@
+[build-system]
+requires = []
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "push-ab-governor"
+version = "0.1.0"
+description = "Push recommendation mutual-exclusion traffic slot allocation and unsubscribe circuit-breaker governor"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

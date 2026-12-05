@@ -1,0 +1,164 @@
+{
+  "future_leakage_scenario": {
+    "evaluation_cutoff_ts": 1733300000.0,
+    "events": [
+      {
+        "event_id": "d_01",
+        "experiment_id": "exp_pit_check",
+        "user_id": "u1",
+        "event_type": "delivery",
+        "delivery_ts": 1733299000.0,
+        "event_ts": 1733299000.0,
+        "fatigue_score": 1.5
+      },
+      {
+        "event_id": "d_02",
+        "experiment_id": "exp_pit_check",
+        "user_id": "u2",
+        "event_type": "delivery",
+        "delivery_ts": 1733299100.0,
+        "event_ts": 1733299100.0,
+        "fatigue_score": 2.5
+      },
+      {
+        "event_id": "d_03",
+        "experiment_id": "exp_pit_check",
+        "user_id": "u1",
+        "event_type": "unsubscribe",
+        "delivery_ts": 1733299000.0,
+        "event_ts": 1733299200.0,
+        "fatigue_score": null
+      },
+      {
+        "event_id": "d_04_future",
+        "experiment_id": "exp_pit_check",
+        "user_id": "u2",
+        "event_type": "unsubscribe",
+        "delivery_ts": 1733299100.0,
+        "event_ts": 1733300600.0,
+        "fatigue_score": null
+      },
+      {
+        "event_id": "d_05_causal",
+        "experiment_id": "exp_pit_check",
+        "user_id": "u2",
+        "event_type": "complaint",
+        "delivery_ts": 1733299500.0,
+        "event_ts": 1733299400.0,
+        "fatigue_score": null
+      }
+    ]
+  },
+  "welford_stability_scenario": {
+    "large_offset_series": [
+      100000.0001,
+      100000.0002,
+      100000.0003,
+      100000.0004,
+      100000.0005
+    ],
+    "constant_series": [
+      100000.0,
+      100000.0,
+      100000.0,
+      100000.0,
+      100000.0,
+      100000.0
+    ]
+  },
+  "empty_positive_scenario": {
+    "evaluation_cutoff_ts": 1733300000.0,
+    "known_experiments": [
+      "exp_empty_delivery",
+      "exp_zero_pos_zero_click",
+      "exp_zero_click_has_unsub"
+    ],
+    "events": [
+      {
+        "event_id": "z_01",
+        "experiment_id": "exp_zero_pos_zero_click",
+        "user_id": "u1",
+        "event_type": "delivery",
+        "delivery_ts": 1733299000.0,
+        "event_ts": 1733299000.0,
+        "fatigue_score": 1.0
+      },
+      {
+        "event_id": "z_02",
+        "experiment_id": "exp_zero_pos_zero_click",
+        "user_id": "u2",
+        "event_type": "delivery",
+        "delivery_ts": 1733299010.0,
+        "event_ts": 1733299010.0,
+        "fatigue_score": 1.0
+      },
+      {
+        "event_id": "z_03",
+        "experiment_id": "exp_zero_click_has_unsub",
+        "user_id": "u3",
+        "event_type": "delivery",
+        "delivery_ts": 1733299020.0,
+        "event_ts": 1733299020.0,
+        "fatigue_score": 3.0
+      },
+      {
+        "event_id": "z_04",
+        "experiment_id": "exp_zero_click_has_unsub",
+        "user_id": "u3",
+        "event_type": "unsubscribe",
+        "delivery_ts": 1733299020.0,
+        "event_ts": 1733299050.0,
+        "fatigue_score": null
+      }
+    ]
+  },
+  "fractional_hamilton_scenario": {
+    "total_slots": 10000,
+    "holdout_low": 0,
+    "holdout_high": 500,
+    "demands": [
+      {
+        "experiment_id": "exp_prime_0",
+        "channel": "app_push",
+        "weight": 1.0,
+        "priority_rank": 10
+      },
+      {
+        "experiment_id": "exp_prime_1",
+        "channel": "app_push",
+        "weight": 1.0,
+        "priority_rank": 11
+      },
+      {
+        "experiment_id": "exp_prime_2",
+        "channel": "app_push",
+        "weight": 1.0,
+        "priority_rank": 12
+      },
+      {
+        "experiment_id": "exp_prime_3",
+        "channel": "app_push",
+        "weight": 1.0,
+        "priority_rank": 13
+      },
+      {
+        "experiment_id": "exp_prime_4",
+        "channel": "app_push",
+        "weight": 1.0,
+        "priority_rank": 14
+      },
+      {
+        "experiment_id": "exp_prime_5",
+        "channel": "app_push",
+        "weight": 1.0,
+        "priority_rank": 15
+      },
+      {
+        "experiment_id": "exp_prime_6",
+        "channel": "app_push",
+        "weight": 1.0,
+        "priority_rank": 16
+      }
+    ]
+  }
+}

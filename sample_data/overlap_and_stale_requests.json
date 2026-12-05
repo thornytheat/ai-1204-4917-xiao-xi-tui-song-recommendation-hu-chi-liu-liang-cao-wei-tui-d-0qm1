@@ -1,0 +1,77 @@
+{
+  "domain_id": "push_global_mutex_v1",
+  "total_slots": 10000,
+  "holdout_low": 0,
+  "holdout_high": 500,
+  "adjacent_clean_claims": [
+    {
+      "experiment_id": "exp_band_a",
+      "channel": "app_push",
+      "low": 500,
+      "high": 3500,
+      "priority_rank": 10,
+      "created_seq": 1
+    },
+    {
+      "experiment_id": "exp_band_b",
+      "channel": "app_push",
+      "low": 3500,
+      "high": 6500,
+      "priority_rank": 20,
+      "created_seq": 2
+    },
+    {
+      "experiment_id": "exp_band_c",
+      "channel": "app_push",
+      "low": 6500,
+      "high": 10000,
+      "priority_rank": 30,
+      "created_seq": 3
+    }
+  ],
+  "conflicting_claims": [
+    {
+      "experiment_id": "exp_low_prio_intruder",
+      "channel": "app_push",
+      "low": 200,
+      "high": 1200,
+      "priority_rank": 5,
+      "created_seq": 1
+    },
+    {
+      "experiment_id": "exp_high_prio_core",
+      "channel": "app_push",
+      "low": 500,
+      "high": 3000,
+      "priority_rank": 10,
+      "created_seq": 2
+    },
+    {
+      "experiment_id": "exp_mid_prio_overlap",
+      "channel": "app_push",
+      "low": 2500,
+      "high": 5000,
+      "priority_rank": 25,
+      "created_seq": 3
+    },
+    {
+      "experiment_id": "exp_clean_tail",
+      "channel": "app_push",
+      "low": 5000,
+      "high": 8000,
+      "priority_rank": 30,
+      "created_seq": 4
+    }
+  ],
+  "stale_commit_attempt": {
+    "expected_version": 0,
+    "demands": [
+      {
+        "experiment_id": "exp_stale_override",
+        "channel": "app_push",
+        "weight": 1.0,
+        "priority_rank": 50
+      }
+    ]
+  }
+}
